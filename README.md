@@ -20,7 +20,7 @@ Create git worktrees that are automatically added to your VS Code workspace. Thi
 2. Enter the branch name that should back the worktree. The extension creates the branch from the HEAD of the first workspace folder when it does not exist yet.
 3. Choose the folder inside the new worktree to add to the workspace (defaults to the worktree root unless `worktreeCreator.workspaceFolderPath` is set).
 4. (Optional) Configure post-create shell commands. Each command runs sequentially inside the worktree folder.
-5. The resulting folder is appended to the workspace configuration and appears immediately in VS Code.
+5. The resulting folder is appended to the workspace configuration with the branch name as its display name and appears immediately in VS Code.
 
 ## Settings
 

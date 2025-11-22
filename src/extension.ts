@@ -76,6 +76,7 @@ async function createWorktree(args: CreateWorktreeArgs, output: vscode.OutputCha
 	const worktreeRoot = resolveWorktreeRoot(repoFolder, config.worktreeRoot, workspaceFile.fsPath);
 	const worktreePath = resolveWorktreePath(worktreeRoot, branchName, args.worktreePath, config.worktreePathTemplate);
 	const folderRelativePath = folderChoice;
+	const workspaceFolderName = sanitizeWorkspaceFolderName(branchName);
 	let workspaceFolderAbsolute: string;
 	try {
 		workspaceFolderAbsolute = resolveFolderInsideWorktree(worktreePath, folderRelativePath);
@@ -104,7 +105,7 @@ async function createWorktree(args: CreateWorktreeArgs, output: vscode.OutputCha
 				}
 
 				progress.report({ message: 'Updating workspace file' });
-				await addFolderToWorkspace(workspaceFile.fsPath, workspaceFolderAbsolute, output);
+				await addFolderToWorkspace(workspaceFile.fsPath, workspaceFolderAbsolute, output, workspaceFolderName);
 			}
 		);
 
@@ -349,7 +350,12 @@ async function runPostCreateSteps(steps: string[], cwd: string, output: vscode.O
 	}
 }
 
-async function addFolderToWorkspace(workspaceFilePath: string, worktreePath: string, output: vscode.OutputChannel) {
+async function addFolderToWorkspace(
+	workspaceFilePath: string,
+	worktreePath: string,
+	output: vscode.OutputChannel,
+	name?: string
+) {
 	const workspaceDir = path.dirname(workspaceFilePath);
 	const raw = await fs.readFile(workspaceFilePath, 'utf8');
 	const parsed = JSON.parse(raw) as { folders?: Array<{ path?: string; uri?: string; name?: string }>; [key: string]: unknown };
@@ -361,23 +367,27 @@ async function addFolderToWorkspace(workspaceFilePath: string, worktreePath: str
 		return folderPath ? path.resolve(folderPath) === normalizedWorktreePath : false;
 	});
 
-	if (!alreadyInWorkspace) {
-		const relative = path.relative(workspaceDir, normalizedWorktreePath);
-		const folderEntryPath = relative && !relative.startsWith('..') ? relative : normalizedWorktreePath;
-		parsed.folders.push({ path: folderEntryPath });
-		await fs.writeFile(workspaceFilePath, JSON.stringify(parsed, null, 2));
-		output.appendLine(`Workspace file updated: ${workspaceFilePath}`);
-	} else {
+		if (!alreadyInWorkspace) {
+			const relative = path.relative(workspaceDir, normalizedWorktreePath);
+			const folderEntryPath = relative && !relative.startsWith('..') ? relative : normalizedWorktreePath;
+			const newFolderEntry: { path: string; name?: string } = { path: folderEntryPath };
+			if (name && name.trim().length > 0) {
+				newFolderEntry.name = name;
+			}
+			parsed.folders.push(newFolderEntry);
+			await fs.writeFile(workspaceFilePath, JSON.stringify(parsed, null, 2));
+			output.appendLine(`Workspace file updated: ${workspaceFilePath}`);
+		} else {
 		output.appendLine('Workspace file already contains this worktree.');
 	}
 
 	const openFolders = vscode.workspace.workspaceFolders ?? [];
 	const worktreeUri = vscode.Uri.file(normalizedWorktreePath);
-	const isOpen = openFolders.some((folder) => path.resolve(folder.uri.fsPath) === normalizedWorktreePath);
-	if (!isOpen) {
-		vscode.workspace.updateWorkspaceFolders(openFolders.length, 0, { uri: worktreeUri });
+		const isOpen = openFolders.some((folder) => path.resolve(folder.uri.fsPath) === normalizedWorktreePath);
+		if (!isOpen) {
+			vscode.workspace.updateWorkspaceFolders(openFolders.length, 0, { uri: worktreeUri, name });
+		}
 	}
-}
 
 function resolveFolderPath(folder: { path?: string; uri?: string }, workspaceDir: string): string | undefined {
 	if (folder.path) {
@@ -400,6 +410,9 @@ function sanitizeFolderName(input: string): string {
 	return cleaned || 'worktree';
 }
 
+function sanitizeWorkspaceFolderName(branchName: string): string {
+	return sanitizeFolderName(branchName);
+}
 function isSubpath(child: string, parent: string): boolean {
 	const relative = path.relative(parent, child);
 	return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
