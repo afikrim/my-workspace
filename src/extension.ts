@@ -182,13 +182,13 @@ async function addWorktree(
 
 async function doesBranchExist(branch: string, cwd: string, gitBinary: string): Promise<boolean> {
 	try {
-		await execFile(gitBinary, ['show-ref', '--verify', `refs/heads/${branch}`], { cwd });
+		await execFile(gitBinary, ['rev-parse', '--verify', '--quiet', branch], { cwd });
 		return true;
 	} catch (error: unknown) {
 		if (isMissingGitError(error)) {
 			throw new Error(`Git executable "${gitBinary}" was not found. Install Git or set "worktreeCreator.gitBinary".`);
 		}
-		if (isExitCodeError(error, 1)) {
+		if (isExitCodeError(error)) {
 			return false;
 		}
 		throw error;

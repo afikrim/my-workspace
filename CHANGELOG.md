@@ -9,3 +9,6 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 ### Added
 - Initial implementation of the `My Workspace: Create Git Worktree` command.
 - Workspace configuration settings for worktree root selection, post-create shell steps, and a customizable git binary path.
+
+### Fixed
+- Detect existing branches using `git rev-parse` to avoid invalid ref errors when branch names contain slashes.
