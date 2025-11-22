@@ -15,11 +15,13 @@ interface ExtensionConfig {
 	worktreeRoot?: string;
 	postCreateSteps: string[];
 	gitBinary: string;
+	workspaceFolderPath?: string;
 }
 
 interface CreateWorktreeArgs {
 	branch?: string;
 	worktreePath?: string;
+	folderToAdd?: string;
 }
 
 export function activate(context: vscode.ExtensionContext) {
@@ -64,9 +66,22 @@ async function createWorktree(args: CreateWorktreeArgs, output: vscode.OutputCha
 		return;
 	}
 
+	const folderChoice = await resolveWorkspaceFolderChoice(args.folderToAdd, config.workspaceFolderPath);
+	if (!folderChoice) {
+		return;
+	}
+
 	await ensureGitRepo(repoFolder, gitBinary);
 	const worktreeRoot = resolveWorktreeRoot(repoFolder, config.worktreeRoot, workspaceFile.fsPath);
 	const worktreePath = resolveWorktreePath(worktreeRoot, branchName, args.worktreePath);
+	const folderRelativePath = folderChoice;
+	let workspaceFolderAbsolute: string;
+	try {
+		workspaceFolderAbsolute = resolveFolderInsideWorktree(worktreePath, folderRelativePath);
+	} catch (error) {
+		vscode.window.showErrorMessage(getErrorMessage(error));
+		return;
+	}
 
 	if (await pathExists(worktreePath)) {
 		vscode.window.showErrorMessage(`The folder "${worktreePath}" already exists.`);
@@ -87,17 +102,23 @@ async function createWorktree(args: CreateWorktreeArgs, output: vscode.OutputCha
 					await runPostCreateSteps(config.postCreateSteps, worktreePath, output);
 				}
 
-			progress.report({ message: 'Updating workspace file' });
-			await addFolderToWorkspace(workspaceFile.fsPath, worktreePath, output);
-		}
-	);
+				progress.report({ message: 'Updating workspace file' });
+				await addFolderToWorkspace(workspaceFile.fsPath, workspaceFolderAbsolute, output);
+			}
+		);
+
+	if (!(await pathExists(workspaceFolderAbsolute))) {
+		vscode.window.showWarningMessage(
+			`The folder "${folderRelativePath}" does not exist yet inside the new worktree. It was still added to the workspace.`
+		);
+	}
 
 	const action = await vscode.window.showInformationMessage(
-		`Git worktree "${branchName}" created at ${worktreePath} and added to this workspace.`,
+		`Git worktree "${branchName}" created at ${workspaceFolderAbsolute} and added to this workspace.`,
 		'Reveal in Explorer'
 	);
 	if (action === 'Reveal in Explorer') {
-		await vscode.commands.executeCommand('revealInExplorer', vscode.Uri.file(worktreePath));
+		await vscode.commands.executeCommand('revealInExplorer', vscode.Uri.file(workspaceFolderAbsolute));
 	}
 }
 
@@ -116,17 +137,43 @@ async function resolveBranchName(prefilled?: string): Promise<string | undefined
 	return value?.trim();
 }
 
+async function resolveWorkspaceFolderChoice(
+	prefilled?: string,
+	configuredDefault?: string
+): Promise<string | undefined> {
+	const normalizedPrefilled = normalizeWorkspaceFolderInput(prefilled ?? configuredDefault);
+	if (normalizedPrefilled) {
+		return normalizedPrefilled;
+	}
+
+	const result = await vscode.window.showInputBox({
+		title: 'Folder inside worktree to add',
+		placeHolder: 'e.g. packages/api',
+		value: configuredDefault && configuredDefault.trim().length > 0 ? configuredDefault : '.',
+		prompt: 'Relative path inside the new worktree to add to the workspace (use "." for the repository root).'
+	});
+
+	if (typeof result === 'undefined') {
+		return undefined;
+	}
+
+	return normalizeWorkspaceFolderInput(result) ?? '.';
+}
+
 function getExtensionConfig(): ExtensionConfig {
 	const cfg = vscode.workspace.getConfiguration('worktreeCreator');
 	const rootValue = cfg.get<string>('worktreeRoot')?.trim();
 	const gitBinary = cfg.get<string>('gitBinary')?.trim();
+	const folderSetting = cfg.get<string>('workspaceFolderPath');
+	const normalizedFolderSetting = normalizeWorkspaceFolderInput(folderSetting);
 	return {
 		worktreeRoot: rootValue ? rootValue : undefined,
 		postCreateSteps: cfg
 			.get<string[]>('postCreateSteps', [])
 			.map((step) => step.trim())
 			.filter((step) => step.length > 0),
-		gitBinary: gitBinary && gitBinary.length > 0 ? gitBinary : 'git'
+		gitBinary: gitBinary && gitBinary.length > 0 ? gitBinary : 'git',
+		workspaceFolderPath: normalizedFolderSetting && normalizedFolderSetting.length > 0 ? normalizedFolderSetting : undefined
 	};
 }
 
@@ -153,6 +200,43 @@ function resolveWorktreePath(defaultRoot: string, branchName: string, requestedP
 	}
 
 	return path.resolve(defaultRoot, sanitizeFolderName(branchName));
+}
+
+function normalizeWorkspaceFolderInput(raw?: string): string | undefined {
+	if (!raw) {
+		return undefined;
+	}
+
+	const trimmed = raw.trim();
+	if (trimmed.length === 0) {
+		return undefined;
+	}
+
+	if (trimmed === '.') {
+		return '.';
+	}
+
+	const cleaned = trimmed
+		.replace(/\\/g, '/')
+		.replace(/^\.\/+/, '')
+		.replace(/\/+$/, '');
+
+	return cleaned.length === 0 ? '.' : cleaned;
+}
+
+function resolveFolderInsideWorktree(worktreePath: string, folder: string): string {
+	const normalizedWorktree = path.resolve(worktreePath);
+	const resolved = folder === '.'
+		? normalizedWorktree
+		: path.isAbsolute(folder)
+			? path.resolve(folder)
+			: path.resolve(normalizedWorktree, folder);
+
+	if (!isSubpath(resolved, normalizedWorktree)) {
+		throw new Error(`Folder "${folder}" resolves outside of the worktree root (${normalizedWorktree}).`);
+	}
+
+	return resolved;
 }
 
 async function ensureGitRepo(cwd: string, gitBinary: string) {
@@ -287,6 +371,11 @@ function resolveFolderPath(folder: { path?: string; uri?: string }, workspaceDir
 function sanitizeFolderName(input: string): string {
 	const cleaned = input.replace(/[\\/]/g, '-').trim();
 	return cleaned || 'worktree';
+}
+
+function isSubpath(child: string, parent: string): boolean {
+	const relative = path.relative(parent, child);
+	return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
 }
 
 async function pathExists(target: string): Promise<boolean> {

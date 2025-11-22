@@ -43,6 +43,12 @@
           "scope": "window",
           "default": "git",
           "markdownDescription": "Path to the git executable used for creating worktrees. Set this if git is not on VS Code's PATH."
+        },
+        "worktreeCreator.workspaceFolderPath": {
+          "type": "string",
+          "scope": "window",
+          "default": "",
+          "markdownDescription": "Relative folder inside the new worktree that should be added to the workspace (e.g. `packages/api`). Leave empty to be prompted each time. Use `.` to add the worktree root."
         }
       }
     }
