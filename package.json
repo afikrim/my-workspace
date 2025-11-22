@@ -3,6 +3,7 @@
   "displayName": "My Workspace",
   "description": "Personalize workspace initiator and management",
   "version": "0.0.1",
+  "publisher": "afikrim10",
   "engines": {
     "vscode": "^1.106.1"
   },
