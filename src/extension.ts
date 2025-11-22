@@ -14,6 +14,7 @@ const OUTPUT_CHANNEL_NAME = 'My Workspace';
 interface ExtensionConfig {
 	worktreeRoot?: string;
 	postCreateSteps: string[];
+	gitBinary: string;
 }
 
 interface CreateWorktreeArgs {
@@ -57,12 +58,13 @@ async function createWorktree(args: CreateWorktreeArgs, output: vscode.OutputCha
 
 	const repoFolder = workspaceFolders[0].uri.fsPath;
 	const config = getExtensionConfig();
+	const gitBinary = config.gitBinary;
 	const branchName = await resolveBranchName(args.branch);
 	if (!branchName) {
 		return;
 	}
 
-	await ensureGitRepo(repoFolder);
+	await ensureGitRepo(repoFolder, gitBinary);
 	const worktreeRoot = resolveWorktreeRoot(repoFolder, config.worktreeRoot, workspaceFile.fsPath);
 	const worktreePath = resolveWorktreePath(worktreeRoot, branchName, args.worktreePath);
 
@@ -73,17 +75,17 @@ async function createWorktree(args: CreateWorktreeArgs, output: vscode.OutputCha
 
 	await vscode.window.withProgress(
 		{
-			location: vscode.ProgressLocation.Notification,
-			title: 'Creating git worktree'
-		},
-		async (progress) => {
-			progress.report({ message: 'Adding worktree via git' });
-			await addWorktree(repoFolder, branchName, worktreePath, output);
+				location: vscode.ProgressLocation.Notification,
+				title: 'Creating git worktree'
+			},
+			async (progress) => {
+				progress.report({ message: 'Adding worktree via git' });
+				await addWorktree(repoFolder, branchName, worktreePath, output, gitBinary);
 
-			if (config.postCreateSteps.length > 0) {
-				progress.report({ message: 'Running post-create commands' });
-				await runPostCreateSteps(config.postCreateSteps, worktreePath, output);
-			}
+				if (config.postCreateSteps.length > 0) {
+					progress.report({ message: 'Running post-create commands' });
+					await runPostCreateSteps(config.postCreateSteps, worktreePath, output);
+				}
 
 			progress.report({ message: 'Updating workspace file' });
 			await addFolderToWorkspace(workspaceFile.fsPath, worktreePath, output);
@@ -117,12 +119,14 @@ async function resolveBranchName(prefilled?: string): Promise<string | undefined
 function getExtensionConfig(): ExtensionConfig {
 	const cfg = vscode.workspace.getConfiguration('worktreeCreator');
 	const rootValue = cfg.get<string>('worktreeRoot')?.trim();
+	const gitBinary = cfg.get<string>('gitBinary')?.trim();
 	return {
 		worktreeRoot: rootValue ? rootValue : undefined,
 		postCreateSteps: cfg
 			.get<string[]>('postCreateSteps', [])
 			.map((step) => step.trim())
-			.filter((step) => step.length > 0)
+			.filter((step) => step.length > 0),
+		gitBinary: gitBinary && gitBinary.length > 0 ? gitBinary : 'git'
 	};
 }
 
@@ -151,23 +155,39 @@ function resolveWorktreePath(defaultRoot: string, branchName: string, requestedP
 	return path.resolve(defaultRoot, sanitizeFolderName(branchName));
 }
 
-async function ensureGitRepo(cwd: string) {
-	await execFile('git', ['rev-parse', '--show-toplevel'], { cwd });
+async function ensureGitRepo(cwd: string, gitBinary: string) {
+	try {
+		await execFile(gitBinary, ['rev-parse', '--show-toplevel'], { cwd });
+	} catch (error) {
+		if (isMissingGitError(error)) {
+			throw new Error(`Git executable "${gitBinary}" was not found. Install Git or set "worktreeCreator.gitBinary".`);
+		}
+		throw error;
+	}
 }
 
-async function addWorktree(repoFolder: string, branch: string, worktreePath: string, output: vscode.OutputChannel) {
-	const branchExists = await doesBranchExist(branch, repoFolder);
+async function addWorktree(
+	repoFolder: string,
+	branch: string,
+	worktreePath: string,
+	output: vscode.OutputChannel,
+	gitBinary: string
+) {
+	const branchExists = await doesBranchExist(branch, repoFolder, gitBinary);
 	const args = branchExists
 		? ['worktree', 'add', worktreePath, branch]
 		: ['worktree', 'add', '-b', branch, worktreePath, 'HEAD'];
-	await runGitCommand(args, repoFolder, output);
+	await runGitCommand(args, repoFolder, output, gitBinary);
 }
 
-async function doesBranchExist(branch: string, cwd: string): Promise<boolean> {
+async function doesBranchExist(branch: string, cwd: string, gitBinary: string): Promise<boolean> {
 	try {
-		await execFile('git', ['show-ref', '--verify', `refs/heads/${branch}`], { cwd });
+		await execFile(gitBinary, ['show-ref', '--verify', `refs/heads/${branch}`], { cwd });
 		return true;
 	} catch (error: unknown) {
+		if (isMissingGitError(error)) {
+			throw new Error(`Git executable "${gitBinary}" was not found. Install Git or set "worktreeCreator.gitBinary".`);
+		}
 		if (isExitCodeError(error, 1)) {
 			return false;
 		}
@@ -175,10 +195,11 @@ async function doesBranchExist(branch: string, cwd: string): Promise<boolean> {
 	}
 }
 
-async function runGitCommand(args: string[], cwd: string, output: vscode.OutputChannel) {
-	output.appendLine(`> git ${args.join(' ')}`);
+async function runGitCommand(args: string[], cwd: string, output: vscode.OutputChannel, gitBinary: string) {
+	const displayGit = gitBinary.includes(' ') ? `"${gitBinary}"` : gitBinary;
+	output.appendLine(`> ${displayGit} ${args.join(' ')}`);
 	try {
-		const { stdout, stderr } = await execFile('git', args, { cwd });
+		const { stdout, stderr } = await execFile(gitBinary, args, { cwd });
 		if (stdout.trim()) {
 			output.appendLine(stdout.trim());
 		}
@@ -186,7 +207,15 @@ async function runGitCommand(args: string[], cwd: string, output: vscode.OutputC
 			output.appendLine(stderr.trim());
 		}
 	} catch (error) {
-		output.appendLine(formatError(error));
+		if (isMissingGitError(error)) {
+			const message = `Git executable "${gitBinary}" was not found. Install Git or set "worktreeCreator.gitBinary".`;
+			output.appendLine(message);
+			throw new Error(message);
+		}
+		const formatted = formatError(error);
+		if (formatted) {
+			output.appendLine(formatted);
+		}
 		throw error;
 	}
 }
@@ -291,4 +320,8 @@ function isExitCodeError(error: unknown, code?: number): error is cp.ExecFileExc
 			'code' in error &&
 			(typeof code === 'undefined' || (error as cp.ExecFileException).code === code)
 	);
+}
+
+function isMissingGitError(error: unknown): error is NodeJS.ErrnoException {
+	return Boolean(error && typeof error === 'object' && (error as NodeJS.ErrnoException).code === 'ENOENT');
 }

@@ -8,4 +8,4 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ### Added
 - Initial implementation of the `My Workspace: Create Git Worktree` command.
-- Workspace configuration settings for worktree root selection and post-create shell steps.
+- Workspace configuration settings for worktree root selection, post-create shell steps, and a customizable git binary path.

@@ -27,6 +27,7 @@ Create git worktrees that are automatically added to your VS Code workspace. Thi
 | --- | --- |
 | `worktreeCreator.worktreeRoot` | Optional directory where new worktrees will be created. Accepts absolute paths or paths relative to the `.code-workspace` file. Falls back to the parent directory of the first workspace folder. |
 | `worktreeCreator.postCreateSteps` | Array of shell commands to run inside every newly created worktree. Commands execute sequentially and halt on the first failure. |
+| `worktreeCreator.gitBinary` | Path to the git executable. Configure this when Git is installed in a non-standard location or not available on VS Code's PATH. |
 
 ### Example
 

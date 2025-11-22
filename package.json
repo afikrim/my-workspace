@@ -37,6 +37,12 @@
             "type": "string"
           },
           "markdownDescription": "Shell commands that run sequentially inside each newly created worktree. Each entry is executed with the worktree folder as the current working directory."
+        },
+        "worktreeCreator.gitBinary": {
+          "type": "string",
+          "scope": "window",
+          "default": "git",
+          "markdownDescription": "Path to the git executable used for creating worktrees. Set this if git is not on VS Code's PATH."
         }
       }
     }
