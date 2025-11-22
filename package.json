@@ -49,6 +49,12 @@
           "scope": "window",
           "default": "",
           "markdownDescription": "Relative folder inside the new worktree that should be added to the workspace (e.g. `packages/api`). Leave empty to be prompted each time. Use `.` to add the worktree root."
+        },
+        "worktreeCreator.worktreePathTemplate": {
+          "type": "string",
+          "scope": "window",
+          "default": "",
+          "markdownDescription": "Optional path template for the worktree root. Supports `${branch}` placeholder. Relative paths resolve against `worktreeCreator.worktreeRoot` (or the parent of the first workspace folder). Absolute paths are used as-is."
         }
       }
     }

@@ -30,6 +30,7 @@ Create git worktrees that are automatically added to your VS Code workspace. Thi
 | `worktreeCreator.postCreateSteps` | Array of shell commands to run inside every newly created worktree. Commands execute sequentially and halt on the first failure. |
 | `worktreeCreator.gitBinary` | Path to the git executable. Configure this when Git is installed in a non-standard location or not available on VS Code's PATH. |
 | `worktreeCreator.workspaceFolderPath` | Relative folder within the new worktree to add to the workspace (e.g. `packages/api`). Leave empty to be prompted. Use `.` to add the whole worktree root. |
+| `worktreeCreator.worktreePathTemplate` | Optional template that controls where the worktree root directory is created. Supports the `${branch}` placeholder and can be absolute or relative to `worktreeCreator.worktreeRoot`. |
 
 ### Example
 
@@ -40,7 +41,8 @@ Create git worktrees that are automatically added to your VS Code workspace. Thi
     "pnpm install",
     "pnpm run lint"
   ],
-  "worktreeCreator.workspaceFolderPath": "packages/api"
+  "worktreeCreator.workspaceFolderPath": "packages/api",
+  "worktreeCreator.worktreePathTemplate": "../worktrees/${branch}"
 }
 ```
 

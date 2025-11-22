@@ -16,6 +16,7 @@ interface ExtensionConfig {
 	postCreateSteps: string[];
 	gitBinary: string;
 	workspaceFolderPath?: string;
+	worktreePathTemplate?: string;
 }
 
 interface CreateWorktreeArgs {
@@ -73,7 +74,7 @@ async function createWorktree(args: CreateWorktreeArgs, output: vscode.OutputCha
 
 	await ensureGitRepo(repoFolder, gitBinary);
 	const worktreeRoot = resolveWorktreeRoot(repoFolder, config.worktreeRoot, workspaceFile.fsPath);
-	const worktreePath = resolveWorktreePath(worktreeRoot, branchName, args.worktreePath);
+	const worktreePath = resolveWorktreePath(worktreeRoot, branchName, args.worktreePath, config.worktreePathTemplate);
 	const folderRelativePath = folderChoice;
 	let workspaceFolderAbsolute: string;
 	try {
@@ -166,6 +167,7 @@ function getExtensionConfig(): ExtensionConfig {
 	const gitBinary = cfg.get<string>('gitBinary')?.trim();
 	const folderSetting = cfg.get<string>('workspaceFolderPath');
 	const normalizedFolderSetting = normalizeWorkspaceFolderInput(folderSetting);
+	const worktreeTemplate = cfg.get<string>('worktreePathTemplate')?.trim();
 	return {
 		worktreeRoot: rootValue ? rootValue : undefined,
 		postCreateSteps: cfg
@@ -173,7 +175,8 @@ function getExtensionConfig(): ExtensionConfig {
 			.map((step) => step.trim())
 			.filter((step) => step.length > 0),
 		gitBinary: gitBinary && gitBinary.length > 0 ? gitBinary : 'git',
-		workspaceFolderPath: normalizedFolderSetting && normalizedFolderSetting.length > 0 ? normalizedFolderSetting : undefined
+		workspaceFolderPath: normalizedFolderSetting && normalizedFolderSetting.length > 0 ? normalizedFolderSetting : undefined,
+		worktreePathTemplate: worktreeTemplate && worktreeTemplate.length > 0 ? worktreeTemplate : undefined
 	};
 }
 
@@ -190,16 +193,40 @@ function resolveWorktreeRoot(repoFolder: string, override: string | undefined, w
 	return path.resolve(workspaceDir, override);
 }
 
-function resolveWorktreePath(defaultRoot: string, branchName: string, requestedPath?: string): string {
+function resolveWorktreePath(
+	defaultRoot: string,
+	branchName: string,
+	requestedPath?: string,
+	template?: string
+): string {
 	if (requestedPath) {
-		if (path.isAbsolute(requestedPath)) {
-			return requestedPath;
-		}
+		return resolveConfiguredWorktreePath(requestedPath, defaultRoot, branchName);
+	}
 
-		return path.resolve(defaultRoot, sanitizeFolderName(requestedPath));
+	if (template) {
+		const rendered = renderWorktreeTemplate(template, branchName);
+		return resolveConfiguredWorktreePath(rendered, defaultRoot, branchName);
 	}
 
 	return path.resolve(defaultRoot, sanitizeFolderName(branchName));
+}
+
+function resolveConfiguredWorktreePath(configValue: string, defaultRoot: string, branchName: string): string {
+	const trimmed = configValue.trim();
+	if (!trimmed) {
+		return path.resolve(defaultRoot, sanitizeFolderName(branchName));
+	}
+
+	if (path.isAbsolute(trimmed)) {
+		return path.resolve(trimmed);
+	}
+
+	return path.resolve(defaultRoot, trimmed);
+}
+
+function renderWorktreeTemplate(template: string, branchName: string): string {
+	const sanitizedBranch = sanitizeFolderName(branchName);
+	return template.replace(/\$\{branch\}/g, sanitizedBranch);
 }
 
 function normalizeWorkspaceFolderInput(raw?: string): string | undefined {
