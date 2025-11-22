@@ -9,15 +9,37 @@
   "categories": [
     "Other"
   ],
-  "activationEvents": [],
+  "activationEvents": [
+    "onCommand:my-workspace.createWorktree"
+  ],
   "main": "./out/extension.js",
   "contributes": {
     "commands": [
       {
-        "command": "my-workspace.helloWorld",
-        "title": "Hello World"
+        "command": "my-workspace.createWorktree",
+        "title": "Create Git Worktree"
       }
-    ]
+    ],
+    "configuration": {
+      "title": "My Workspace",
+      "properties": {
+        "worktreeCreator.worktreeRoot": {
+          "type": "string",
+          "scope": "window",
+          "default": "",
+          "markdownDescription": "Optional directory that will contain newly created worktrees. Paths can be absolute or relative to the workspace file. When empty, worktrees are created next to the first workspace folder."
+        },
+        "worktreeCreator.postCreateSteps": {
+          "type": "array",
+          "scope": "window",
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "markdownDescription": "Shell commands that run sequentially inside each newly created worktree. Each entry is executed with the worktree folder as the current working directory."
+        }
+      }
+    }
   },
   "scripts": {
     "vscode:prepublish": "pnpm run compile",

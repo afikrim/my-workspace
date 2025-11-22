@@ -1,26 +1,294 @@
-// The module 'vscode' contains the VS Code extensibility API
-// Import the module and reference it with the alias vscode in your code below
+import * as cp from 'child_process';
+import * as fs from 'fs/promises';
+import * as path from 'path';
+import { promisify } from 'util';
 import * as vscode from 'vscode';
 
-// This method is called when your extension is activated
-// Your extension is activated the very first time the command is executed
+const execFile = promisify(cp.execFile);
+const execAsync = promisify(cp.exec) as (
+	command: string,
+	options?: cp.ExecOptions
+) => Promise<{ stdout: string; stderr: string }>;
+const OUTPUT_CHANNEL_NAME = 'My Workspace';
+
+interface ExtensionConfig {
+	worktreeRoot?: string;
+	postCreateSteps: string[];
+}
+
+interface CreateWorktreeArgs {
+	branch?: string;
+	worktreePath?: string;
+}
+
 export function activate(context: vscode.ExtensionContext) {
+	const output = vscode.window.createOutputChannel(OUTPUT_CHANNEL_NAME);
+	context.subscriptions.push(output);
 
-	// Use the console to output diagnostic information (console.log) and errors (console.error)
-	// This line of code will only be executed once when your extension is activated
-	console.log('Congratulations, your extension "my-workspace" is now active!');
-
-	// The command has been defined in the package.json file
-	// Now provide the implementation of the command with registerCommand
-	// The commandId parameter must match the command field in package.json
-	const disposable = vscode.commands.registerCommand('my-workspace.helloWorld', () => {
-		// The code you place here will be executed every time your command is executed
-		// Display a message box to the user
-		vscode.window.showInformationMessage('Hello World from My Workspace!');
+	const disposable = vscode.commands.registerCommand('my-workspace.createWorktree', async (args?: CreateWorktreeArgs) => {
+		try {
+			await createWorktree(args ?? {}, output);
+		} catch (error) {
+			output.appendLine('');
+			output.appendLine(formatError(error));
+			vscode.window.showErrorMessage(`Failed to create worktree: ${getErrorMessage(error)} (see "${OUTPUT_CHANNEL_NAME}" output)`);
+		}
 	});
 
 	context.subscriptions.push(disposable);
 }
 
-// This method is called when your extension is deactivated
-export function deactivate() {}
+export function deactivate() {
+	// No-op
+}
+
+async function createWorktree(args: CreateWorktreeArgs, output: vscode.OutputChannel) {
+	const workspaceFile = vscode.workspace.workspaceFile;
+	if (!workspaceFile) {
+		vscode.window.showErrorMessage('Open VS Code using a workspace (.code-workspace) file before creating worktrees.');
+		return;
+	}
+
+	const workspaceFolders = vscode.workspace.workspaceFolders;
+	if (!workspaceFolders?.length) {
+		vscode.window.showErrorMessage('This workspace does not contain any folders.');
+		return;
+	}
+
+	const repoFolder = workspaceFolders[0].uri.fsPath;
+	const config = getExtensionConfig();
+	const branchName = await resolveBranchName(args.branch);
+	if (!branchName) {
+		return;
+	}
+
+	await ensureGitRepo(repoFolder);
+	const worktreeRoot = resolveWorktreeRoot(repoFolder, config.worktreeRoot, workspaceFile.fsPath);
+	const worktreePath = resolveWorktreePath(worktreeRoot, branchName, args.worktreePath);
+
+	if (await pathExists(worktreePath)) {
+		vscode.window.showErrorMessage(`The folder "${worktreePath}" already exists.`);
+		return;
+	}
+
+	await vscode.window.withProgress(
+		{
+			location: vscode.ProgressLocation.Notification,
+			title: 'Creating git worktree'
+		},
+		async (progress) => {
+			progress.report({ message: 'Adding worktree via git' });
+			await addWorktree(repoFolder, branchName, worktreePath, output);
+
+			if (config.postCreateSteps.length > 0) {
+				progress.report({ message: 'Running post-create commands' });
+				await runPostCreateSteps(config.postCreateSteps, worktreePath, output);
+			}
+
+			progress.report({ message: 'Updating workspace file' });
+			await addFolderToWorkspace(workspaceFile.fsPath, worktreePath, output);
+		}
+	);
+
+	const action = await vscode.window.showInformationMessage(
+		`Git worktree "${branchName}" created at ${worktreePath} and added to this workspace.`,
+		'Reveal in Explorer'
+	);
+	if (action === 'Reveal in Explorer') {
+		await vscode.commands.executeCommand('revealInExplorer', vscode.Uri.file(worktreePath));
+	}
+}
+
+async function resolveBranchName(prefilled?: string): Promise<string | undefined> {
+	if (prefilled?.trim()) {
+		return prefilled.trim();
+	}
+
+	const value = await vscode.window.showInputBox({
+		title: 'New branch / worktree name',
+		placeHolder: 'feature/my-worktree',
+		prompt: 'Provide the git branch name to create (or checkout) for the new worktree.',
+		validateInput: (value) => (!value.trim() ? 'Branch name is required' : undefined)
+	});
+
+	return value?.trim();
+}
+
+function getExtensionConfig(): ExtensionConfig {
+	const cfg = vscode.workspace.getConfiguration('worktreeCreator');
+	const rootValue = cfg.get<string>('worktreeRoot')?.trim();
+	return {
+		worktreeRoot: rootValue ? rootValue : undefined,
+		postCreateSteps: cfg
+			.get<string[]>('postCreateSteps', [])
+			.map((step) => step.trim())
+			.filter((step) => step.length > 0)
+	};
+}
+
+function resolveWorktreeRoot(repoFolder: string, override: string | undefined, workspaceFilePath: string): string {
+	if (!override) {
+		return path.resolve(repoFolder, '..');
+	}
+
+	if (path.isAbsolute(override)) {
+		return override;
+	}
+
+	const workspaceDir = path.dirname(workspaceFilePath);
+	return path.resolve(workspaceDir, override);
+}
+
+function resolveWorktreePath(defaultRoot: string, branchName: string, requestedPath?: string): string {
+	if (requestedPath) {
+		if (path.isAbsolute(requestedPath)) {
+			return requestedPath;
+		}
+
+		return path.resolve(defaultRoot, sanitizeFolderName(requestedPath));
+	}
+
+	return path.resolve(defaultRoot, sanitizeFolderName(branchName));
+}
+
+async function ensureGitRepo(cwd: string) {
+	await execFile('git', ['rev-parse', '--show-toplevel'], { cwd });
+}
+
+async function addWorktree(repoFolder: string, branch: string, worktreePath: string, output: vscode.OutputChannel) {
+	const branchExists = await doesBranchExist(branch, repoFolder);
+	const args = branchExists
+		? ['worktree', 'add', worktreePath, branch]
+		: ['worktree', 'add', '-b', branch, worktreePath, 'HEAD'];
+	await runGitCommand(args, repoFolder, output);
+}
+
+async function doesBranchExist(branch: string, cwd: string): Promise<boolean> {
+	try {
+		await execFile('git', ['show-ref', '--verify', `refs/heads/${branch}`], { cwd });
+		return true;
+	} catch (error: unknown) {
+		if (isExitCodeError(error, 1)) {
+			return false;
+		}
+		throw error;
+	}
+}
+
+async function runGitCommand(args: string[], cwd: string, output: vscode.OutputChannel) {
+	output.appendLine(`> git ${args.join(' ')}`);
+	try {
+		const { stdout, stderr } = await execFile('git', args, { cwd });
+		if (stdout.trim()) {
+			output.appendLine(stdout.trim());
+		}
+		if (stderr.trim()) {
+			output.appendLine(stderr.trim());
+		}
+	} catch (error) {
+		output.appendLine(formatError(error));
+		throw error;
+	}
+}
+
+async function runPostCreateSteps(steps: string[], cwd: string, output: vscode.OutputChannel) {
+	for (const step of steps) {
+		output.appendLine(`$ ${step}`);
+		try {
+			const { stdout, stderr } = await execAsync(step, { cwd });
+			if (stdout.trim()) {
+				output.appendLine(stdout.trim());
+			}
+			if (stderr.trim()) {
+				output.appendLine(stderr.trim());
+			}
+		} catch (error) {
+			output.appendLine(formatError(error));
+			throw error;
+		}
+	}
+}
+
+async function addFolderToWorkspace(workspaceFilePath: string, worktreePath: string, output: vscode.OutputChannel) {
+	const workspaceDir = path.dirname(workspaceFilePath);
+	const raw = await fs.readFile(workspaceFilePath, 'utf8');
+	const parsed = JSON.parse(raw) as { folders?: Array<{ path?: string; uri?: string; name?: string }>; [key: string]: unknown };
+	parsed.folders = parsed.folders ?? [];
+
+	const normalizedWorktreePath = path.resolve(worktreePath);
+	const alreadyInWorkspace = parsed.folders.some((folder) => {
+		const folderPath = resolveFolderPath(folder, workspaceDir);
+		return folderPath ? path.resolve(folderPath) === normalizedWorktreePath : false;
+	});
+
+	if (!alreadyInWorkspace) {
+		const relative = path.relative(workspaceDir, normalizedWorktreePath);
+		const folderEntryPath = relative && !relative.startsWith('..') ? relative : normalizedWorktreePath;
+		parsed.folders.push({ path: folderEntryPath });
+		await fs.writeFile(workspaceFilePath, JSON.stringify(parsed, null, 2));
+		output.appendLine(`Workspace file updated: ${workspaceFilePath}`);
+	} else {
+		output.appendLine('Workspace file already contains this worktree.');
+	}
+
+	const openFolders = vscode.workspace.workspaceFolders ?? [];
+	const worktreeUri = vscode.Uri.file(normalizedWorktreePath);
+	const isOpen = openFolders.some((folder) => path.resolve(folder.uri.fsPath) === normalizedWorktreePath);
+	if (!isOpen) {
+		vscode.workspace.updateWorkspaceFolders(openFolders.length, 0, { uri: worktreeUri });
+	}
+}
+
+function resolveFolderPath(folder: { path?: string; uri?: string }, workspaceDir: string): string | undefined {
+	if (folder.path) {
+		return path.resolve(workspaceDir, folder.path);
+	}
+
+	if (folder.uri) {
+		try {
+			return vscode.Uri.parse(folder.uri).fsPath;
+		} catch {
+			return undefined;
+		}
+	}
+
+	return undefined;
+}
+
+function sanitizeFolderName(input: string): string {
+	const cleaned = input.replace(/[\\/]/g, '-').trim();
+	return cleaned || 'worktree';
+}
+
+async function pathExists(target: string): Promise<boolean> {
+	try {
+		await fs.access(target);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+function formatError(error: unknown): string {
+	const message = getErrorMessage(error);
+	if (isExitCodeError(error)) {
+		return `${message} (exit code ${error.code})`;
+	}
+	return message;
+}
+
+function getErrorMessage(error: unknown): string {
+	if (error instanceof Error) {
+		return error.message || error.name;
+	}
+	return typeof error === 'string' ? error : JSON.stringify(error);
+}
+
+function isExitCodeError(error: unknown, code?: number): error is cp.ExecFileException & { code: number } {
+	return Boolean(
+		error &&
+			typeof error === 'object' &&
+			'code' in error &&
+			(typeof code === 'undefined' || (error as cp.ExecFileException).code === code)
+	);
+}
